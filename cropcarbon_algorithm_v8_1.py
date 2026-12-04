@@ -1,6 +1,7 @@
 '''Main algorithm for forest-to-cropland (F-C) carbon loss estimation 
 This script searches for valid GEDI footprints in 35-by-35 km neighborhood around F-C pixel
 To simplify searching, search zone will be confined to 35-by-35 km grids
+Outputs multi-band GeoTIFF rasters containing AGB loss estimates, T2C area, etc (see end of gedi_matching_2 function for a full list of outputs)
 
 Changelog:
 v3.2 -> Fixed counting F-C pixels across extended neighborhood instead of immediate neighborhood (2024-08-22)
@@ -8,16 +9,15 @@ v4.1 -> Added new tree height change criteria, incorporating updated GLAD tc los
 v5.1 -> New window size of 0.35-by-0.35 deg, switched algorithm to one tile = one process
 v6.1 -> Using FC masks that are already pre-made and cleaned
 v7.1 -> Use FC masks which do not have isolated pixels/pixel blocks/narrow crop change lines removed
-v8.1 -> Use FC masks that were adjusted for 2012-15, 2016-19, and 2020-23 epochs (pixel transfer from new crop maps). This version is used for the manuscript \n
+v8.1 -> Use FC masks that were adjusted for 2012-15, 2016-19, and 2020-23 epochs (pixel transfer from new crop maps). This version is used for results in the manuscript \n
 2004-07 and 2008-11 AGB loss estimates are unchanged from v7.1 and therefore not re-processed
 
 Required files:
-- Cropland extent 2003 and 2019 (tif)
-- Tree cover loss 2000-22 (tif)
-- Tree cover extent 2000 (tif)
-- TanDEM slope 30m data tbd (tif)
-- 5km grids (gpkg)
-- GEDI L4A footprints, concatenated to 10 degree tiles, with primary and secondary filtering already applied (gpkg)
+- T2C mask at 30m res (.tif)
+- Tree cover extent 30m res for year 2000 (.tif)
+- Tree height 30m res for year 2000 (.tif)
+- 5x5 km grids (.gpkg)
+- GEDI L4A footprints, concatenated to 10 degree tiles, with primary and secondary filtering already applied (.gpkg)
 
 NOTE: Change gedi_dist variable to adjust GEDI footprint search window in gedi_matching() function  
 
@@ -27,15 +27,10 @@ Last updated: 2026-12-03 by Shi Jun Wee (sjwee@umd.edu)'''
 import geopandas as gpd
 import rasterio
 import numpy as np
-import warnings
 import multiprocessing
 import os
-
 import rasterio.windows
 import time
-import shapely
-import glob
-import subprocess
 import gc
 
 # %% misc functions
@@ -283,7 +278,7 @@ def gedi_matching_2(grid_num:int,tc_range=10,th_range=3,gedi_dist=0.15,ext_dist=
     return res
 
 
-def carbon_estimate_2(tl_coord:tuple,start_yr=2015,end_yr=2019,n_processes=60):
+def carbon_estimate_2(tl_coord:tuple,start_yr=2019,end_yr=2023,n_processes=60):
     '''This is the main function to estimate carbon loss from forest to cropland conversion \n
     The function checks and reads the necessary raster data to identify the forest to cropland pixels \n
     Input argument is a tuple, or list of tuples, of the coordinates (in lat, lon) of the top left corner of the 10-by-10 degree tile (e.g. 10,100 for 10N,100E) \n
@@ -295,13 +290,13 @@ def carbon_estimate_2(tl_coord:tuple,start_yr=2015,end_yr=2019,n_processes=60):
     coord_suffix = coord2suffix(tl_coord[0],tl_coord[1])
 
     # Output file path of results
-    output_dir = '../carbon-loss-estimates/full-iteration-08-1/Year_%d_%d/00' % (start_yr,end_yr) # change accordingly
+    output_dir = '../carbon-loss-estimates/full-iteration-08-1/Year_%d_%d/00' % (start_yr,end_yr) ### CHANGE PATH ACCORDINGLY
     if not os.path.exists(output_dir):
         os.makedirs(output_dir,exist_ok=True)
     ofn = 'Carbon_est_%s_%s.tif' % coord_suffix
     ofp = os.path.join(output_dir,ofn)
 
-    # Check for required files
+    # Check for required files ### CHANGE PATH ACCORDINGLY
     f0 = '../FC_mask/02_use_new_crop_map/10_tiles_10d_FCmask_adj_ext_%d_%d/Mask_FC_%s_%s.tif' % (start_yr,end_yr,coord_suffix[0],coord_suffix[1])
     f4 = '../GLAD-data/Treecover2000_ext/Treecover2000_ext_%s_%s.tif' % coord_suffix
     f6 = '../data-processing/grids-5km/Grid_5km_%s_%s.gpkg' % coord_suffix
@@ -332,13 +327,6 @@ def carbon_estimate_2(tl_coord:tuple,start_yr=2015,end_yr=2019,n_processes=60):
 
         grids = gpd.read_file(f6)
 
-        # Check if bounds of all raster files match
-        # fc_bounds = tuple(np.round(np.array(fc_bounds),4))
-        # treecover_bounds = tuple(np.round(np.array(treecover_bounds),4))
-        # th2000_bounds = tuple(np.round(np.array(th2000_bounds),4))
-        # if not fc_bounds == treecover_bounds == th2000_bounds:
-        #     raise RuntimeError('Bounds of raster files for tile %s, %s do not match' % (coord_suffix))
-
         # Apply FC mask to tree cover 2000, tree height 2000, for GEDI matching
         tc_masked = np.where(fc_mask,treecover_data,np.nan).astype('float32')
         th_masked = np.where(fc_mask,th2000_data,np.nan).astype('float32')
@@ -349,126 +337,12 @@ def carbon_estimate_2(tl_coord:tuple,start_yr=2015,end_yr=2019,n_processes=60):
 
         print('Commencing algorithm for tile %s, %s (%d-%d)' % (coord_suffix[0],coord_suffix[1],start_yr,end_yr))
 
-        # # Estimate AGBD (single processing)
+        # # Estimate AGBD (single processing // for testing only, can run on standard desktop/laptop)
         # grid_num = np.arange(0,len(grids))
-        # grid_num = np.arange(19650,19652) # tmp
-        # grid_num = np.arange(18626,18628) # tmp
         # res2 = np.array(list(map(gedi_matching_2,grid_num))).astype('float32')
         # return res2
 
-        # Estimate AGBD (multi-processing)
-        grid_num = np.arange(0,len(grids))
-        with multiprocessing.Pool(processes=n_processes) as pool:
-            res2 = np.array(list(pool.imap(gedi_matching_2,grid_num))).astype('float32')
-
-        # Pad output array (for trials only)
-        if len(res2) != len(grids):
-            pad_length = len(grids) - len(res2)
-            res2 = np.pad(res2,((0,pad_length),(0,0)))
-
-        # Write results to raster
-        px_size = 0.05 # 5km
-        x, y = tl_coord[1], tl_coord[0] # origin (top left corner)
-        transform = rasterio.transform.from_origin(x,y,px_size,px_size)
-        with rasterio.open(ofp,'w',
-                        driver='GTiff',
-                        height=200,
-                        width=200,
-                        count=res2.shape[1], # 10 bands
-                        dtype='float32',
-                        crs='EPSG:4326',
-                        transform=transform,
-                        compress='lzw') as output_raster:
-            output_raster.write(res2[:,0].reshape(200,200,order='F'),1)
-            output_raster.write(res2[:,1].reshape(200,200,order='F'),2)
-            output_raster.write(res2[:,2].reshape(200,200,order='F'),3)
-            output_raster.write(res2[:,3].reshape(200,200,order='F'),4)
-            output_raster.write(res2[:,4].reshape(200,200,order='F'),5)
-            output_raster.write(res2[:,5].reshape(200,200,order='F'),6)
-            output_raster.write(res2[:,6].reshape(200,200,order='F'),7)
-            output_raster.write(res2[:,7].reshape(200,200,order='F'),8)
-            output_raster.write(res2[:,8].reshape(200,200,order='F'),9)
-            output_raster.write(res2[:,9].reshape(200,200,order='F'),10)
-            output_raster.write(res2[:,10].reshape(200,200,order='F'),11)
-
-        # print('%s has been written' % os.path.basename(ofp))
-        print("--- %s seconds taken for tile %s, %s ---" % (round(time.time() - start_time,2),coord_suffix[0],coord_suffix[1]))
-
-    elif not os.path.exists(f7):
-        # create_blank_tiles(tl_coord)
-        print('%s, %s is a blank tile' % (coord_suffix))
-
-
-def carbon_estimate_2_intermediate(tl_coord:tuple,start_yr=2019,end_yr=2023,n_processes=40,conversion='very long lag'):
-    '''
-    - Same function as above but for intermediate/lag conversion only \n
-    - File paths altered \n
-    - Use the same gedi_matching_2() function to estimate AGB loss'''
-
-    start_time = time.time()
-    global grids, tc_masked, th_masked, xform, f7, coord_suffix
-    coord_suffix = coord2suffix(tl_coord[0],tl_coord[1])
-
-    # Conversion type
-    if conversion == 'immediate': ctype = '01'
-    if conversion == 'short lag': ctype = '02'
-    if conversion == 'medium lag': ctype = '03'
-    if conversion == 'long lag': ctype = '04'
-    if conversion == 'very long lag': ctype = '05'
-
-    # Output file path of results
-    output_dir = '../carbon-loss-estimates/full-iteration-08-1/Year_%d_%d/%s' % (start_yr,end_yr,ctype) # change accordingly
-    if not os.path.exists(output_dir):
-        os.makedirs(output_dir,exist_ok=True)
-    ofn = 'Carbon_est_%s_%s.tif' % coord_suffix
-    ofp = os.path.join(output_dir,ofn)
-
-    # Check for required files
-    f0 = '../FC_mask/03_intermediate_conversion/05_tiles_10d_FCmask_adj_ext_%d_%d_int_%s/Mask_FC_%s_%s.tif' % (start_yr,end_yr,ctype,coord_suffix[0],coord_suffix[1])
-    f4 = '../GLAD-data/Treecover2000_ext/Treecover2000_ext_%s_%s.tif' % coord_suffix
-    f6 = '../data-processing/grids-5km/Grid_5km_%s_%s.gpkg' % coord_suffix
-    f7 = '../GEDI-data/03_L4A_tiled_10deg_filtered2/GEDI_L4A_%s_%s.gpkg' % coord_suffix
-    f9 = '../GLAD-data/Treeheight_ext/Treeheight_ext_2000_%s_%s.tif' % coord_suffix # updated 2024-09-29
-    required = [f0,f4,f6,f7,f9]
-
-    # Run only if there is (1) GEDI coverage w/ secondary filter applied, and (2) no pre-existing results 
-    if os.path.exists(f7) and not os.path.exists(ofp):
-        
-        print('Calculating %s AGB loss for tile %s %s (epoch %d-%d)...' % (conversion,coord_suffix[0],coord_suffix[1],start_yr,end_yr))
-        
-        for file in required:
-            if not os.path.exists(file):
-                raise FileNotFoundError('%s does not exist' % os.path.basename(file))
-
-        # Load required files
-        with rasterio.open(f0) as src: # FC mask (cleaned)
-            fc_mask = src.read(1)
-            xform = src.transform
-
-        with rasterio.open(f4) as src: # Tree cover 2000
-            treecover_data = src.read(1)
-
-        with rasterio.open(f9) as src: # Tree height 2000
-            th2000_data = src.read(1)
-
-        grids = gpd.read_file(f6)
-
-        # Apply FC mask to tree cover 2000, tree height 2000, for GEDI matching
-        tc_masked = np.where(fc_mask,treecover_data,np.nan).astype('float32')
-        th_masked = np.where(fc_mask,th2000_data,np.nan).astype('float32')
-
-        # Discard unused data to save memory
-        del treecover_data, th2000_data, fc_mask
-        gc.collect()
-
-        # # Estimate AGBD (single processing)
-        # grid_num = np.arange(0,len(grids))
-        # grid_num = np.arange(19650,19652) # tmp
-        # grid_num = np.arange(18626,18628) # tmp
-        # res2 = np.array(list(map(gedi_matching_2,grid_num))).astype('float32')
-        # return res2
-
-        # Estimate AGBD (multi-processing)
+        # Estimate AGBD (multi-processing // multi-core workstation or HPC cluster required, comment out if single processing is used)
         grid_num = np.arange(0,len(grids))
         with multiprocessing.Pool(processes=n_processes) as pool:
             res2 = np.array(list(pool.imap(gedi_matching_2,grid_num))).astype('float32')
